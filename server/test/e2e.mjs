@@ -121,5 +121,27 @@ ok(sixth.post.status === 429 && !sixth.loc, "the sixth try from that address is 
 const fresh = await signIn("https://claude.ai/api/mcp/auth_callback");
 ok(fresh.tok?.status === 200, "another address can still sign in", `got ${fresh.post.status}`);
 
+// 9. Storage (0.6.0): the Durable Object and R2 behind the same token
+nextIp();
+const st = await signIn("https://claude.ai/api/mcp/auth_callback");
+const T = st.tokBody.access_token;
+const callT = async (name, args) => (await (await mcp(T, "tools/call", { name, arguments: args })).json()).result;
+const box = (await callT("scw_create", { name: `store-${Date.now()}`, description: "e2e storage" })).structuredContent.scw;
+const big = "x".repeat(3 * 1024 * 1024);
+const addBig = await callT("scw_add_file", { scwId: box.id, name: "big.txt", content: big });
+ok(!addBig.isError, "a 3 MB file is stored", JSON.stringify(addBig).slice(0, 200));
+const readBig = await callT("scw_read_file", { scwId: box.id, fileId: "big.txt" });
+ok(!readBig.isError && readBig.content[0].text.startsWith("xxxx"), "and reads back", JSON.stringify(readBig).slice(0, 200));
+await Promise.all(Array.from({ length: 8 }, (_, i) => callT("scw_add_file", { scwId: box.id, name: `p${i}.md`, content: `parallel ${i}` })));
+const after = (await callT("maxey0_get_workspace", {})).structuredContent.workspace.scws.find((x) => x.id === box.id);
+ok(after?.files.length === 9, "eight parallel writes all land (no lost write)", `got ${after?.files.length}`);
+if (process.env.SEEDED === "1") {
+  // test/seed-old-kv.sh put a 0.4.0 workspace into the local KV before the worker started.
+  const old = (await callT("maxey0_get_workspace", {})).structuredContent.workspace.scws.find((x) => x.name === "Old (0.4.0)");
+  ok(!!old, "the 0.4.0 workspace in KV was brought over");
+  const f = old && (await callT("scw_read_file", { scwId: old.id, fileId: "a.md" }));
+  ok(f?.content?.[0]?.text === "hello from 0.4.0", "and its file reads back", JSON.stringify(f).slice(0, 200));
+}
+
 console.log(`\n${result.pass} passed, ${result.fail} failed`);
 process.exit(result.fail ? 1 : 0);

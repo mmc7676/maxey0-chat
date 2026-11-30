@@ -1,8 +1,10 @@
 # Copy to wrangler.toml (it is git-ignored), fill in the ids, then:
-#   npx wrangler kv namespace create MAXEY0_KV      -> paste the id below
 #   npx wrangler kv namespace create MAXEY0_OAUTH_KV -> paste the id below (OAuth grants and tokens, stored hashed)
+#   npx wrangler r2 bucket create maxey0-scw-files  -> file bodies (enable R2 in the Cloudflare dashboard first)
 #   npx wrangler secret put WORKSPACE_KEY           -> type a random key of at least 32 characters
 #   npm run deploy
+# Upgrading from 0.4.0: keep MAXEY0_KV bound. The Durable Object reads the old workspace from it once and copies
+# every file over in the background; nothing writes to it again.
 name = "maxey0-mcp"
 main = "src/worker.ts"
 compatibility_date = "2026-11-01"
@@ -19,6 +21,21 @@ WORKSPACE_ID = "ws-REPLACE"
 # "on" keeps the old key-in-URL route (POST /mcp/<WORKSPACE_KEY>) working during a switch. "off" retires it.
 LEGACY_KEY_URL = "off"
 
+# The workspace: one SQLite-backed Durable Object per workspace (SQLite is the only kind on the Free plan).
+[[durable_objects.bindings]]
+name = "WORKSPACE_DO"
+class_name = "WorkspaceObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WorkspaceObject"]
+
+# File and artifact bodies.
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "maxey0-scw-files"
+
+# The 0.4.0 store, read once by the Durable Object. Leave it out on a new install.
 [[kv_namespaces]]
 binding = "MAXEY0_KV"
 id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"

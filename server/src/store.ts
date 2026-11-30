@@ -1,5 +1,6 @@
 // Storage for Maxey0 workspaces. One workspace = one JSON document plus one record per file.
-// Cloudflare: KVStore over a KV namespace. Local/tests: MemoryStore (optionally persisted to disk by the Node runner).
+// Cloudflare (0.6.0): SqlStore (src/sql-store.ts) inside the workspace's Durable Object, file bodies in R2.
+// KVStore over a KV namespace was the 0.4.0 store; it still serves the tests and the local Node runner (MemoryKV).
 import type { ArtifactMeta } from "./artifacts";
 
 export interface ScwFile { id: string; name: string; mime: string; size: number; encoding: "text" | "base64"; region: "reference" | "durable"; addedBy: "dashboard" | "upload-link" | "claude" | "agent"; addedAt: string }

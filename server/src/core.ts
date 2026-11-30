@@ -599,7 +599,9 @@ export async function handleMcpPost(req: Request, store: Store, wsId: string, ba
   let body: any;
   try { body = await req.json(); } catch { return Response.json(rpcError(null, -32700, "Parse error"), { status: 400, headers: CORS }); }
   const msgs = Array.isArray(body) ? body : [body];
-  const out = (await Promise.all(msgs.map((m) => handleRpc(store, wsId, baseUrl, m)))).filter((x): x is Json => x !== null);
+  // One at a time: each call reads the workspace, changes it and writes it back, so calls run in parallel could undo each other.
+  const out: Json[] = [];
+  for (const m of msgs) { const r = await handleRpc(store, wsId, baseUrl, m); if (r !== null) out.push(r); }
   if (!out.length) return new Response(null, { status: 202, headers: CORS });
   return Response.json(Array.isArray(body) ? out : out[0], { headers: { ...CORS, ...JSON_UTF8 } });
 }

@@ -1,14 +1,24 @@
 // Cloudflare Workers entry point. MCP at POST /mcp takes OAuth bearer tokens (sign-in at /authorize).
 // The old key-in-URL route, POST /mcp/<WORKSPACE_KEY>, answers only while LEGACY_KEY_URL is "on".
+// Storage (0.6.0): every request that reads or writes the workspace is forwarded, once signed in, to the
+// workspace's Durable Object (src/workspace-object.ts), which keeps the document in SQLite and file bodies in R2.
 import { OAuthProvider, OAuthError, insufficientScope } from "@cloudflare/workers-oauth-provider";
 import type { OAuthHelpers, OAuthResourceAuth } from "@cloudflare/workers-oauth-provider";
-import { handleRequest, handleMcpPost, workspaceIdFor } from "./core";
-import { KVStore, KVLike } from "./store";
+import { handleRequest, workspaceIdFor } from "./core";
+import type { Store } from "./store";
+import { WorkspaceObject, FORWARD_HEADER, WS_HEADER } from "./workspace-object";
 import { authorize, keyFingerprint, keyMatches, redirectUriAllowed, SCOPE } from "./auth";
 import { allow } from "./limits";
 
+export { WorkspaceObject };
+
 export interface Env {
-  MAXEY0_KV: KVLike;
+  /** The workspace's Durable Object (SQLite). */
+  WORKSPACE_DO: DurableObjectNamespace;
+  /** File bodies, used by the Durable Object. */
+  FILES: R2Bucket;
+  /** The 0.4.0 store. Read only, by the Durable Object, to bring the old data over. */
+  MAXEY0_KV?: KVNamespace;
   OAUTH_KV: KVNamespace;
   /** Secret. Typed on the sign-in page; also the legacy URL path while LEGACY_KEY_URL is "on". */
   WORKSPACE_KEY: string;
@@ -31,7 +41,18 @@ export interface Env {
 
 const DAY = 86400;
 const wsIdOf = (env: Env) => env.WORKSPACE_ID || workspaceIdFor(env.WORKSPACE_KEY);
-const storeOf = (env: Env) => new KVStore(env.MAXEY0_KV);
+/** For routes that never touch storage (CORS preflight). Any use is a bug, so it throws. */
+const NO_STORE = new Proxy({}, { get: () => () => { throw new Error("storage used on a route that has none"); } }) as Store;
+
+/** Hands a request that has passed sign-in (or needs none) to the workspace's Durable Object. */
+function forward(req: Request, env: Env, kind: "mcp" | "page"): Promise<Response> {
+  const ws = wsIdOf(env);
+  const inner = new Request(req);
+  inner.headers.set(FORWARD_HEADER, kind);
+  inner.headers.set(WS_HEADER, ws);
+  inner.headers.delete("authorization"); // the object needs no token
+  return env.WORKSPACE_DO.get(env.WORKSPACE_DO.idFromName(ws)).fetch(inner);
+}
 
 /** Lowercase scheme and host, no trailing slash: the spelling the provider requires for issuer and resource. */
 export function canonicalOrigin(publicUrl: string): string {
@@ -56,7 +77,7 @@ const mcpApi = {
       return new Response("Sign in again: the workspace key changed.", { status: 401, headers: { "WWW-Authenticate": `Bearer error="invalid_token", error_description="workspace key changed", resource_metadata="${prm}", scope="${SCOPE}"` } });
     }
     if (!ctx.auth || !ctx.auth.scope.includes(SCOPE)) return insufficientScope(ctx.auth as OAuthResourceAuth, [SCOPE]);
-    return handleMcpPost(req, storeOf(env), wsIdOf(env), `${url.protocol}//${url.host}`);
+    return forward(req, env, "mcp");
   },
 };
 
@@ -67,7 +88,7 @@ const pages = {
     // MCP is served only by the token-checked handler or the legacy route, never from here (e.g. //mcp/<key>).
     if (url.pathname.split("/").filter(Boolean)[0] === "mcp") return new Response("Not found", { status: 404 });
     // Upload links (/u/…), artifact pages (/a/…) and health (/, /health) are unchanged.
-    return handleRequest(req, storeOf(env), { workspaceKey: env.WORKSPACE_KEY, workspaceId: wsIdOf(env) });
+    return forward(req, env, "page");
   },
 };
 
@@ -115,13 +136,13 @@ export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     const parts = url.pathname.split("/").filter(Boolean);
-    if (parts[0] === "mcp" && req.method === "OPTIONS") return handleRequest(req, storeOf(env), { workspaceKey: env.WORKSPACE_KEY });
+    if (parts[0] === "mcp" && req.method === "OPTIONS") return handleRequest(req, NO_STORE, { workspaceKey: env.WORKSPACE_KEY });
     if (parts[0] === "mcp" && parts.length >= 2 && env.LEGACY_KEY_URL === "on") {
       if (!(await keyMatches(parts[1], env.WORKSPACE_KEY))) {
         await allow(env.SIGNIN_LIMIT, req, "signin");
         return new Response("Not found", { status: 404 });
       }
-      return handleRequest(req, storeOf(env), { workspaceKey: env.WORKSPACE_KEY, workspaceId: wsIdOf(env) });
+      return forward(req, env, "mcp");
     }
     return providerFor(env).fetch(req, env, ctx);
   },
