@@ -2,9 +2,12 @@
 // The old key-in-URL route, POST /mcp/<WORKSPACE_KEY>, answers only while LEGACY_KEY_URL is "on".
 // Storage (0.6.0): every request that reads or writes the workspace is forwarded, once signed in, to the
 // workspace's Durable Object (src/workspace-object.ts), which keeps the document in SQLite and file bodies in R2.
+// STORAGE = "kv" serves from the 0.4.0 KV store instead (as 0.5.0 did). It exists because Cloudflare can't roll a
+// Worker back past the deploy that creates the Durable Object class: deploy once with "kv", then switch to "do".
 import { OAuthProvider, OAuthError, insufficientScope } from "@cloudflare/workers-oauth-provider";
 import type { OAuthHelpers, OAuthResourceAuth } from "@cloudflare/workers-oauth-provider";
-import { handleRequest, workspaceIdFor } from "./core";
+import { handleMcpPost, handleRequest, workspaceIdFor } from "./core";
+import { KVStore } from "./store";
 import type { Store } from "./store";
 import { WorkspaceObject, FORWARD_HEADER, WS_HEADER } from "./workspace-object";
 import { authorize, keyFingerprint, keyMatches, redirectUriAllowed, SCOPE } from "./auth";
@@ -26,6 +29,8 @@ export interface Env {
   WORKSPACE_ID?: string;
   /** This server's public origin, e.g. https://maxey0-mcp.maxey0.workers.dev. The MCP resource is <PUBLIC_URL>/mcp. */
   PUBLIC_URL: string;
+  /** "kv" serves from MAXEY0_KV (0.5.0 behavior, the way back); anything else uses the Durable Object. */
+  STORAGE?: string;
   /** "on" keeps POST /mcp/<WORKSPACE_KEY> working; anything else turns it off. */
   LEGACY_KEY_URL?: string;
   /** Comma list of https hosts tokens may be sent to. Default: claude.ai,claude.com. */
@@ -44,11 +49,18 @@ const wsIdOf = (env: Env) => env.WORKSPACE_ID || workspaceIdFor(env.WORKSPACE_KE
 /** For routes that never touch storage (CORS preflight). Any use is a bug, so it throws. */
 const NO_STORE = new Proxy({}, { get: () => () => { throw new Error("storage used on a route that has none"); } }) as Store;
 
-/** Hands a request that has passed sign-in (or needs none) to the workspace's Durable Object. */
-function forward(req: Request, env: Env, kind: "mcp" | "page"): Promise<Response> {
+/** Hands a request that has passed sign-in (or needs none) to the workspace's Durable Object,
+ *  or, with STORAGE = "kv", serves it from the 0.4.0 KV store exactly as 0.5.0 did. */
+function forward(req: Request, env: Env, kind: "mcp" | "page" | "legacy"): Promise<Response> {
   const ws = wsIdOf(env);
+  if (env.STORAGE === "kv") {
+    if (!env.MAXEY0_KV) return Promise.resolve(new Response('STORAGE is "kv" but MAXEY0_KV is not bound.', { status: 500 }));
+    const store = new KVStore(env.MAXEY0_KV);
+    if (kind === "mcp") { const u = new URL(req.url); return handleMcpPost(req, store, ws, `${u.protocol}//${u.host}`); }
+    return handleRequest(req, store, { workspaceKey: env.WORKSPACE_KEY, workspaceId: ws });
+  }
   const inner = new Request(req);
-  inner.headers.set(FORWARD_HEADER, kind);
+  inner.headers.set(FORWARD_HEADER, kind === "page" ? "page" : "mcp");
   inner.headers.set(WS_HEADER, ws);
   inner.headers.delete("authorization"); // the object needs no token
   return env.WORKSPACE_DO.get(env.WORKSPACE_DO.idFromName(ws)).fetch(inner);
@@ -142,7 +154,7 @@ export default {
         await allow(env.SIGNIN_LIMIT, req, "signin");
         return new Response("Not found", { status: 404 });
       }
-      return forward(req, env, "mcp");
+      return forward(req, env, "legacy");
     }
     return providerFor(env).fetch(req, env, ctx);
   },

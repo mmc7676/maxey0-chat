@@ -3,8 +3,8 @@
 #   npx wrangler r2 bucket create maxey0-scw-files  -> file bodies (enable R2 in the Cloudflare dashboard first)
 #   npx wrangler secret put WORKSPACE_KEY           -> type a random key of at least 32 characters
 #   npm run deploy
-# Upgrading from 0.4.0: keep MAXEY0_KV bound. The Durable Object reads the old workspace from it once and copies
-# every file over in the background; nothing writes to it again.
+# Upgrading from 0.4.0: keep MAXEY0_KV bound and start with STORAGE = "kv" (see below). The Durable Object reads the
+# old workspace from it once and copies every file over in the background; in "do" mode nothing writes to it again.
 name = "maxey0-mcp"
 main = "src/worker.ts"
 compatibility_date = "2026-11-01"
@@ -18,6 +18,11 @@ PUBLIC_URL = "https://maxey0-mcp.YOUR-SUBDOMAIN.workers.dev"
 # Pin the workspace so WORKSPACE_KEY can change without moving to an empty workspace.
 # Unset, it is ws-<first 8 characters of WORKSPACE_KEY>, as before OAuth.
 WORKSPACE_ID = "ws-REPLACE"
+# "do": SCWs live in the Durable Object and R2. "kv": served from MAXEY0_KV as 0.5.0 did. Cloudflare can't roll a
+# Worker back past the deploy that creates the Durable Object class, so upgrading from 0.4.0 deploys once with "kv"
+# (that deploy is the one a rollback can return to), then switches to "do". The first "do" request copies KV over.
+# Going back to "kv" after that hides what was written since the switch, and those writes stay only in the object.
+STORAGE = "do"
 # "on" keeps the old key-in-URL route (POST /mcp/<WORKSPACE_KEY>) working during a switch. "off" retires it.
 LEGACY_KEY_URL = "off"
 

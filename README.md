@@ -51,7 +51,7 @@ npm test && npx wrangler deploy
 - **Claude app:** Customize > Connectors > **Add custom connector**, URL `https://<your-worker>.workers.dev/mcp`, then **Connect**. A sign-in page opens: type the workspace key and press **Allow**.
 - **Claude Code:** `claude mcp add --transport http maxey0 https://<your-worker>.workers.dev/mcp`, then `/mcp` in Claude Code, pick maxey0 and sign in the same way.
 - **A Managed Agents vault:** `node scripts/vault-credential.mjs --vault <vault id>` signs in and stores an `mcp_oauth` credential; see the comments at the top of the script.
-- **Upgrading from 0.4.0:** keep `MAXEY0_KV` bound and set `WORKSPACE_ID` to your current workspace id. The first request copies the workspace from KV, and a background step copies every file; nothing writes to KV after that. Set `LEGACY_KEY_URL = "on"` to keep the old `/mcp/<WORKSPACE_KEY>` URL working until both apps have signed in with OAuth.
+- **Upgrading from 0.4.0:** keep `MAXEY0_KV` bound and set `WORKSPACE_ID` to your current workspace id. Deploy first with `STORAGE = "kv"` (0.5.0 behavior: OAuth on the old store), because Cloudflare can't roll a Worker back past the deploy that creates the Durable Object class; then set `STORAGE = "do"` and deploy again. The first request in `"do"` mode copies the workspace from KV, and a background step copies every file; nothing writes to KV after that. Set `LEGACY_KEY_URL = "on"` to keep the old `/mcp/<WORKSPACE_KEY>` URL working until both apps have signed in with OAuth.
 - **Your existing artifacts:** `node scripts/import-index.mjs <index-dir> <connector-url>` loads an index built from a claude.ai data export by `artifact_index.py`.
 
 `dist/` holds only the current version; checksums are in `dist/SHA256SUMS`.
