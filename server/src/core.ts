@@ -110,6 +110,13 @@ export const TOOLS: Json[] = [
     inputSchema: { type: "object", properties: { scwId: { type: "string", description: "SCW id or exact SCW name" }, name: { type: "string" }, content: { type: "string" }, addedBy: { type: "string", enum: ["claude", "agent"] }, asAgent: { type: "string", description: "Agent id or name writing its output. Scope-checked; stored in the durable region." } }, required: ["scwId", "name", "content"] },
   },
   {
+    name: "scw_delete",
+    title: "Delete SCWs",
+    description: "Permanently delete one or more SCWs by exact id, with all their files. Agents lose their binding to them and their gates are removed. Frees SCW slots (limit 50). Only call this when the user has asked to delete these specific SCWs; pass confirm: true. All ids are checked before anything is deleted.",
+    inputSchema: { type: "object", properties: { scwIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 50, description: "Exact SCW ids (scw-...). Names are not accepted, because names can repeat." }, confirm: { type: "boolean", description: "Must be true." } }, required: ["scwIds", "confirm"] },
+    annotations: { destructiveHint: true, idempotentHint: false },
+  },
+  {
     name: "maxey0_record_run",
     title: "Record progress on a plan",
     description: "Record the status of a Maxey0 plan run (running, done or failed) with a short summary, so the dashboard shows it.",
@@ -270,6 +277,17 @@ export async function callTool(store: Store, wsId: string, baseUrl: string, name
       await store.putWorkspace(w);
       return text(`Stored "${f.name}" (${f.id}, ${f.size} bytes) in SCW "${s.name}".`, { file: f });
     }
+    case "scw_delete": {
+      if (args.confirm !== true) throw new ToolError("scw_delete needs confirm: true. Nothing was deleted.");
+      const ids = [...new Set(strArr(args.scwIds))];
+      if (!ids.length) throw new ToolError("scw_delete needs at least one SCW id. Nothing was deleted.");
+      const missing = ids.filter((id) => !w.scws.some((x) => x.id === id));
+      if (missing.length) throw new ToolError(`No SCW with id ${missing.join(", ")}. Nothing was deleted. Use maxey0_get_workspace for ids.`);
+      const gone: Scw[] = [];
+      for (const id of ids) gone.push(await deleteScw(store, w, id));
+      await store.putWorkspace(w);
+      return text(`Deleted ${gone.length} SCW(s): ${gone.map((x) => `"${x.name}" (${x.id})`).join("; ")}. ${w.scws.length} of ${LIMITS.scws} SCWs in use.`, { deleted: gone.map((x) => ({ id: x.id, name: x.name, files: x.files.length })), remaining: w.scws.length, limit: LIMITS.scws });
+    }
     case "maxey0_record_run": {
       const p = w.plans.find((x) => x.id === args.planId);
       if (!p) throw new ToolError(`No plan ${args.planId}.`);
@@ -386,6 +404,16 @@ export async function callTool(store: Store, wsId: string, baseUrl: string, name
   throw new ToolError(`Unknown tool: ${name}`);
 }
 
+async function deleteScw(store: Store, w: Workspace, id: string): Promise<Scw> {
+  const i = w.scws.findIndex((x) => x.id === id);
+  if (i < 0) throw new ToolError(`Not found: ${id}`);
+  const s = w.scws.splice(i, 1)[0];
+  for (const f of s.files) await store.deleteFile(w.id, f.id);
+  w.agents.forEach((a) => (a.scwIds = a.scwIds.filter((x) => x !== s.id)));
+  w.gates = w.gates.filter((g) => g.scwId !== s.id);
+  return s;
+}
+
 async function uiAction(store: Store, w: Workspace, baseUrl: string, action: string, p: Json): Promise<Json> {
   const done = async (msg: string, extra: Json = {}) => { await store.putWorkspace(w); return { content: [{ type: "text", text: msg }], structuredContent: { ...publicState(w), ...extra } }; };
   const remove = <T extends { id: string }>(arr: T[], id: string) => { const i = arr.findIndex((x) => x.id === id); if (i < 0) throw new ToolError(`Not found: ${id}`); return arr.splice(i, 1)[0]; };
@@ -399,10 +427,7 @@ async function uiAction(store: Store, w: Workspace, baseUrl: string, action: str
       w.scws.push(s); return done(`Created SCW ${s.name}.`, { createdId: s.id });
     }
     case "scw.delete": {
-      const s = remove(w.scws, String(p.id));
-      for (const f of s.files) await store.deleteFile(w.id, f.id);
-      w.agents.forEach((a) => (a.scwIds = a.scwIds.filter((x) => x !== s.id)));
-      w.gates = w.gates.filter((g) => g.scwId !== s.id);
+      const s = await deleteScw(store, w, String(p.id));
       return done(`Deleted SCW ${s.name}.`);
     }
     case "file.add": {

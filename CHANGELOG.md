@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 server addendum (deployed 2026-11-24, recorded 2026-11-30)
+- **`scw_delete`** (connector tool): permanently deletes one or more SCWs by exact id, with their files, only with `confirm: true`. All ids are checked before anything is deleted; agents lose their binding to the deleted SCWs and their gates are removed. The dashboard's delete now uses the same code.
+- This change was deployed to the `maxey0-mcp` worker on 2026-11-24 without being committed. `server/src` now matches the deployed worker byte for byte: the sources were recovered from the deployed bundle's source map on 2026-11-30 and compared file by file. The version string stays 0.4.0, as deployed.
+
 ## 0.4.0 (2026-10-16)
 - **Run monitor.** Tick **Monitor the next Run here** before **Run**: the app records the run on your server, sends its id with the run, and replaces the Artifacts section with a live dashboard (`server/ui/run-monitor.html`, the default monitor template, with the Maxey0 logo):
   - SCW0 as the top-level object, every SCW drawn inside its parent, each step in its SCW with agent, status, effort class, skills and result;
