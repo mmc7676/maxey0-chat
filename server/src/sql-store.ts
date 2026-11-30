@@ -165,7 +165,13 @@ export class SqlStore implements Store {
 
   // --- copying the rest of KV over -----------------------------------------------------------------
   /** Copies up to `limit` of this workspace's 0.4.0 files from KV. Returns true when nothing is left. */
-  async backfillStep(ws: string, limit = 25): Promise<boolean> {
+  /** Files and artifact bodies this object holds (each has its body in R2). */
+  fileCount(ws: string): number {
+    return Number(this.sql.exec("SELECT COUNT(*) AS n FROM files WHERE ws = ?", ws).toArray()[0]?.n ?? 0);
+  }
+
+  // 20 keys a step: 1 list, 20 KV reads and 20 R2 writes stay under the Free plan's 50 subrequests per invocation.
+  async backfillStep(ws: string, limit = 20): Promise<boolean> {
     if (!this.kv) return true;
     if (this.meta("backfill") === "done") return true;
     await this.getWorkspace(ws); // brings the document over first

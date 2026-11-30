@@ -2,7 +2,7 @@
 // then forwards the request here. Requests run one at a time, so two tool calls can't read the same
 // workspace document and overwrite each other's change (KV, the 0.4.0 store, could lose a write that way).
 // The first request also starts a background step (an alarm) that copies the rest of KV over.
-import { handleMcpPost, handleRequest } from "./core";
+import { handleMcpPost, handleRequest, SERVER_INFO } from "./core";
 import { SqlStore } from "./sql-store";
 import type { BlobLike, OldKV, SqlLike } from "./sql-store";
 
@@ -55,6 +55,14 @@ export class WorkspaceObject {
       await this.state.storage.setAlarm(Date.now() + BACKFILL_DELAY_MS);
     }
     const url = new URL(req.url);
+    if (kind === "page" && (url.pathname === "/" || url.pathname === "/health")) {
+      // Health, plus where the move from KV stands, so it can be checked from a browser.
+      return this.serial(async () => {
+        const move = !this.env.MAXEY0_KV ? "none" : this.store.meta("backfill") === "done" ? "done" : "copying";
+        const storage = { mode: "do", move, files: this.store.fileCount(ws), missed: Number(this.store.meta("backfill_missed") ?? "0") };
+        return Response.json({ ok: true, server: SERVER_INFO, storage }, { headers: { "content-type": "application/json; charset=utf-8" } });
+      });
+    }
     return this.serial(() => kind === "mcp"
       ? handleMcpPost(req, this.store, ws, `${url.protocol}//${url.host}`)
       : handleRequest(req, this.store, { workspaceKey: this.env.WORKSPACE_KEY, workspaceId: ws }));

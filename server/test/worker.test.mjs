@@ -96,6 +96,9 @@ test('switching STORAGE from "kv" to the Durable Object keeps everything written
   for (let i = 0; i < 5 && obj.store.meta("backfill") !== "done"; i++) await obj.alarm();
   assert.equal(obj.store.meta("backfill"), "done");
   assert.equal(r2.m.get(blobName(WS, fileId)), "carried over");
+  const health = await (await worker.fetch(new Request(ORIGIN + "/health"), after, {})).json();
+  assert.deepEqual(health.storage, { mode: "do", move: "done", files: 1, missed: 0 });
+  assert.equal(health.server.version, "0.6.0");
   await call(after, "scw_create", { name: "New", description: "d" });
   assert.deepEqual(JSON.parse(await kv.get(`ws:${WS}`)).scws.map((s) => s.name), ["Carry"], "KV untouched after the switch");
   void added;
