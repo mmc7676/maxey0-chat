@@ -1,0 +1,3 @@
+WORKSPACE_KEY=test-key-0123456789abcdef
+PUBLIC_URL=http://localhost:8787
+WORKSPACE_ID=ws-testlocal

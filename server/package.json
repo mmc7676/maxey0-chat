@@ -2,21 +2,27 @@
   "name": "maxey0-mcp",
   "version": "0.4.0",
   "private": true,
-  "description": "Maxey0 remote MCP server (Cloudflare Worker): server-held SCWs with tool-layer scope enforcement, stored artifacts, and the Maxey0 app (workflow builder plus up to 4 live artifact tiles) as an MCP Apps view.",
+  "description": "Maxey0 remote MCP server (Cloudflare Worker): server-held SCWs with tool-layer scope enforcement, stored artifacts, and the Maxey0 app (workflow builder plus up to 4 live artifact tiles) as an MCP Apps view. Sign-in with OAuth.",
   "type": "module",
   "scripts": {
     "build:test": "esbuild test/entry.ts --bundle --format=esm --platform=node --outfile=build/node.mjs --log-level=warning",
     "test": "npm run build:ui && npm run build:test && node --test test/server.test.mjs test/artifacts.test.mjs test/import.test.mjs",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.ui.json",
+    "dev": "wrangler dev",
     "dev:node": "npm run build:test && node dev-node.mjs",
+    "test:e2e": "node test/e2e.mjs",
+    "test:vault": "node test/vault-script.mjs",
     "deploy": "wrangler deploy",
     "build:ui": "node build-ui-artifacts.mjs && node build-ui-app.mjs",
     "test:browser": "npm run build:ui && npm run build:test && node test/ui.browser.mjs && node test/app.browser.mjs"
   },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.4.0"
+  },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261006.1",
+    "@cloudflare/workers-types": "^5.20261129.1",
     "esbuild": "^0.25",
     "typescript": "^5",
-    "wrangler": "^4"
+    "wrangler": "^4.169.1"
   }
 }

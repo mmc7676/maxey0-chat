@@ -1,11 +1,40 @@
-# Copy to wrangler.toml, then:
-#   npx wrangler kv namespace create MAXEY0_KV      -> paste the 32-hex-character id below
-#   npx wrangler secret put WORKSPACE_KEY           -> type a random key of at least 16 characters
+# Copy to wrangler.toml (it is git-ignored), fill in the ids, then:
+#   npx wrangler kv namespace create MAXEY0_KV      -> paste the id below
+#   npx wrangler kv namespace create MAXEY0_OAUTH_KV -> paste the id below (OAuth grants and tokens, stored hashed)
+#   npx wrangler secret put WORKSPACE_KEY           -> type a random key of at least 32 characters
 #   npm run deploy
 name = "maxey0-mcp"
 main = "src/worker.ts"
-compatibility_date = "2026-10-01"
+compatibility_date = "2026-11-01"
+# Required for Client ID Metadata Documents (Claude Code signs in with one): blocks SSRF through the metadata fetch.
+compatibility_flags = ["global_fetch_strictly_public"]
+workers_dev = true
+
+[vars]
+# This server's public origin. The MCP connector URL is <PUBLIC_URL>/mcp.
+PUBLIC_URL = "https://maxey0-mcp.YOUR-SUBDOMAIN.workers.dev"
+# Pin the workspace so WORKSPACE_KEY can change without moving to an empty workspace.
+# Unset, it is ws-<first 8 characters of WORKSPACE_KEY>, as before OAuth.
+WORKSPACE_ID = "ws-REPLACE"
+# "on" keeps the old key-in-URL route (POST /mcp/<WORKSPACE_KEY>) working during a switch. "off" retires it.
+LEGACY_KEY_URL = "off"
 
 [[kv_namespaces]]
 binding = "MAXEY0_KV"
 id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+id = "REPLACE_WITH_YOUR_OAUTH_KV_NAMESPACE_ID"
+
+# Sign-in attempts per address (wrong keys count). Workers Rate Limiting: period is 10 or 60 seconds.
+[[ratelimits]]
+name = "SIGNIN_LIMIT"
+namespace_id = "760101"
+simple = { limit = 5, period = 60 }
+
+# Consent pages and client registrations per address (each writes to OAUTH_KV).
+[[ratelimits]]
+name = "PAGE_LIMIT"
+namespace_id = "760102"
+simple = { limit = 20, period = 60 }

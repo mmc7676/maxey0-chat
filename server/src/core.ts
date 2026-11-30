@@ -590,8 +590,22 @@ const ARTIFACT_PAGE_CSP = `sandbox allow-scripts allow-popups allow-forms; defau
 const JSON_UTF8 = { "Content-Type": "application/json; charset=utf-8" };
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "POST, GET, OPTIONS", "Access-Control-Allow-Headers": "content-type, mcp-protocol-version, mcp-session-id, authorization, accept", "Access-Control-Expose-Headers": "mcp-session-id" };
 
+/** The workspace a key has always mapped to. Set WORKSPACE_ID to keep that workspace when the key changes. */
+export function workspaceIdFor(workspaceKey: string): string { return `ws-${workspaceKey.slice(0, 8)}`; }
+
+/** One MCP POST (JSON-RPC, single or batch) against one workspace. The caller has already authenticated it. */
+export async function handleMcpPost(req: Request, store: Store, wsId: string, baseUrl: string): Promise<Response> {
+  if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { Allow: "POST", ...CORS } });
+  let body: any;
+  try { body = await req.json(); } catch { return Response.json(rpcError(null, -32700, "Parse error"), { status: 400, headers: CORS }); }
+  const msgs = Array.isArray(body) ? body : [body];
+  const out = (await Promise.all(msgs.map((m) => handleRpc(store, wsId, baseUrl, m)))).filter((x): x is Json => x !== null);
+  if (!out.length) return new Response(null, { status: 202, headers: CORS });
+  return Response.json(Array.isArray(body) ? out : out[0], { headers: { ...CORS, ...JSON_UTF8 } });
+}
+
 /** Entry point. Routes: POST /mcp/<WORKSPACE_KEY> (MCP), GET|POST /u/<ticket> (upload page), GET /a/<ticket> (one artifact, full screen), GET / (health). */
-export async function handleRequest(req: Request, store: Store, opts: { workspaceKey: string }): Promise<Response> {
+export async function handleRequest(req: Request, store: Store, opts: { workspaceKey: string; workspaceId?: string }): Promise<Response> {
   const url = new URL(req.url);
   const baseUrl = `${url.protocol}//${url.host}`;
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
@@ -600,14 +614,7 @@ export async function handleRequest(req: Request, store: Store, opts: { workspac
   if (parts[0] === "mcp") {
     if (!opts.workspaceKey || opts.workspaceKey.length < 16) return new Response("Server not configured: set WORKSPACE_KEY (at least 16 characters).", { status: 500 });
     if (parts[1] !== opts.workspaceKey) return new Response("Not found", { status: 404 });
-    if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { Allow: "POST", ...CORS } });
-    let body: any;
-    try { body = await req.json(); } catch { return Response.json(rpcError(null, -32700, "Parse error"), { status: 400, headers: CORS }); }
-    const wsId = `ws-${opts.workspaceKey.slice(0, 8)}`;
-    const msgs = Array.isArray(body) ? body : [body];
-    const out = (await Promise.all(msgs.map((m) => handleRpc(store, wsId, baseUrl, m)))).filter((x): x is Json => x !== null);
-    if (!out.length) return new Response(null, { status: 202, headers: CORS });
-    return Response.json(Array.isArray(body) ? out : out[0], { headers: { ...CORS, ...JSON_UTF8 } });
+    return handleMcpPost(req, store, opts.workspaceId ?? workspaceIdFor(opts.workspaceKey), baseUrl);
   }
 
   if (parts[0] === "u" && parts[1]) {
