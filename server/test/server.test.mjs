@@ -64,7 +64,7 @@ test("JSON responses declare UTF-8, and the server reports its release version",
   const h = await raw("/health", { method: "GET" });
   assert.equal(h.headers.get("content-type"), "application/json; charset=utf-8");
   assert.equal((await h.json()).server.title, "Maxey0 \u00b7 SCWs");
-  assert.equal(SERVER_INFO.version, "0.4.0");
+  assert.equal(SERVER_INFO.version, "0.6.0");
   const m = await raw(`/mcp/${KEY}`, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
   assert.equal(m.headers.get("content-type"), "application/json; charset=utf-8");
 });
@@ -74,7 +74,7 @@ test("Maxey0 app: resource carries the builder, the tile code and its CSP", asyn
   const c = (await rpc("resources/read", { uri: "ui://maxey0/app.html" })).result.contents[0];
   assert.equal(c.mimeType, "text/html;profile=mcp-app");
   assert.ok(c._meta.ui.csp.resourceDomains.includes("https://cdn.jsdelivr.net"));
-  for (const s of ["window.Maxey0=", "parseWorkflow", "ui/message", "ui/open-link", "ui/request-display-mode", "maxey0_app_action", "artifact_get", "Maxey0 0.4.0"]) assert.ok(c.text.includes(s), s);
+  for (const s of ["window.Maxey0=", "parseWorkflow", "ui/message", "ui/open-link", "ui/request-display-mode", "maxey0_app_action", "artifact_get", "Maxey0 0.6.0"]) assert.ok(c.text.includes(s), s);
   assert.ok(!/new Function\(/.test(c.text.split("window.Maxey0=")[1] ?? ""), "tile code runs without eval");
 });
 test("Maxey0 app: slots are validated, capped at 4, saved, and returned with the tray", async () => {
