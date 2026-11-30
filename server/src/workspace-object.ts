@@ -50,6 +50,9 @@ export class WorkspaceObject {
       if (this.env.MAXEY0_KV) await this.state.storage.setAlarm(Date.now() + BACKFILL_DELAY_MS);
     } else if (bound !== ws) {
       return new Response("This storage object belongs to another workspace.", { status: 500 });
+    } else if (this.env.MAXEY0_KV && this.store.meta("backfill") !== "done" && (await this.state.storage.getAlarm()) === null) {
+      // The background copy stopped (Cloudflare gives up on an alarm that keeps failing): start it again.
+      await this.state.storage.setAlarm(Date.now() + BACKFILL_DELAY_MS);
     }
     const url = new URL(req.url);
     return this.serial(() => kind === "mcp"

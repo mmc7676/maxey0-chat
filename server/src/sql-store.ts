@@ -65,7 +65,13 @@ export class SqlStore implements Store {
   }
   private writeDoc(ws: string, json: string) {
     const parts: string[] = [];
-    for (let i = 0; i < json.length; i += DOC_PART_CHARS) parts.push(json.slice(i, i + DOC_PART_CHARS));
+    for (let i = 0; i < json.length;) {
+      let end = Math.min(i + DOC_PART_CHARS, json.length);
+      // Never cut between the two halves of a surrogate pair (an emoji, say): SQLite would store each half as U+FFFD.
+      if (end < json.length && (json.charCodeAt(end - 1) & 0xfc00) === 0xd800) end--;
+      parts.push(json.slice(i, end));
+      i = end;
+    }
     if (!parts.length) parts.push("");
     this.tx(() => {
       this.sql.exec("DELETE FROM doc WHERE ws = ? AND part >= ?", ws, parts.length);
@@ -133,7 +139,9 @@ export class SqlStore implements Store {
       this.sql.exec("DELETE FROM files WHERE ws = ? AND id = ?", ws, id);
       this.settle(fileKey(ws, id));
     });
-    await this.blobs.delete(blobName(ws, id));
+    // The file is gone once its row is. If R2 fails here, the body stays behind unreferenced, which is harmless;
+    // throwing instead would stop the caller before it writes the workspace document without the file.
+    try { await this.blobs.delete(blobName(ws, id)); } catch { this.setMeta("orphan_bodies", String(Number(this.meta("orphan_bodies") ?? "0") + 1)); }
   }
 
   // --- tickets -----------------------------------------------------------------------------------
@@ -165,13 +173,17 @@ export class SqlStore implements Store {
     const cursor = this.meta("backfill_cursor") ?? undefined;
     const page = await this.kv.list({ prefix, cursor, limit });
     let copied = Number(this.meta("backfill_copied") ?? "0");
+    let missed = Number(this.meta("backfill_missed") ?? "0");
     for (const k of page.keys) {
       const id = k.name.slice(prefix.length);
       if (this.hasFile(ws, id) || this.isSettled(k.name)) continue;
       const data = await this.kv.get(k.name);
-      if (data !== null && (await this.copyIn(ws, id, data))) copied++;
+      // Listed but not readable (KV can lag about a minute): left unsettled, so a later read still finds it in KV.
+      if (data === null) { missed++; continue; }
+      if (await this.copyIn(ws, id, data)) copied++;
     }
     this.setMeta("backfill_copied", String(copied));
+    this.setMeta("backfill_missed", String(missed));
     if (page.list_complete || !page.cursor) {
       this.setMeta("backfill", "done");
       this.setMeta("backfill_done_at", new Date(this.now()).toISOString());

@@ -14,12 +14,12 @@ function fakeSql() {
   const transactionSync = (fn) => { db.exec("BEGIN"); try { const r = fn(); db.exec("COMMIT"); return r; } catch (e) { db.exec("ROLLBACK"); throw e; } };
   return { db, sql, transactionSync };
 }
-function fakeR2({ delay = 0 } = {}) {
+function fakeR2({ delay = 0, failDelete = false } = {}) {
   const m = new Map(); const ops = { get: 0, put: 0, delete: 0 };
   return { m, ops,
     async get(k) { ops.get++; await tick(delay); return m.has(k) ? { text: async () => m.get(k) } : null; },
     async put(k, v) { ops.put++; await tick(delay); m.set(k, v); },
-    async delete(k) { ops.delete++; await tick(delay); m.delete(k); } };
+    async delete(k) { ops.delete++; await tick(delay); if (failDelete) throw new Error("R2 unavailable"); m.delete(k); } };
 }
 /** MemoryKV plus list() with a cursor, as Cloudflare KV has. Counts reads. */
 function fakeKV() {
@@ -34,13 +34,15 @@ function fakeKV() {
   return kv;
 }
 function makeObject({ kv, r2 = fakeR2() } = {}) {
-  const s = fakeSql(); const alarms = [];
-  const state = { storage: { sql: s.sql, transactionSync: s.transactionSync, getAlarm: async () => alarms.at(-1) ?? null, setAlarm: async (t) => { alarms.push(t); } } };
+  const s = fakeSql(); const alarms = []; let pending = null;
+  // Like Cloudflare: an alarm is pending from setAlarm until it runs (or is given up).
+  const state = { storage: { sql: s.sql, transactionSync: s.transactionSync, getAlarm: async () => pending, setAlarm: async (t) => { alarms.push(t); pending = t; } } };
   const obj = new WorkspaceObject(state, { FILES: r2, MAXEY0_KV: kv, WORKSPACE_KEY: "test-key-0123456789abcdef" });
   let id = 0;
   const send = (kind, path, body, ws = WS) => obj.fetch(new Request("https://x.test" + path, { method: body ? "POST" : "GET", headers: { "content-type": "application/json", [FORWARD_HEADER]: kind, [WS_HEADER]: ws }, body: body ? JSON.stringify(body) : undefined }));
   const call = async (name, args = {}) => { const r = await send("mcp", "/mcp", { jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } }); assert.equal(r.status, 200); return (await r.json()).result; };
-  return { obj, state, alarms, r2, db: s.db, send, call };
+  const clearAlarm = () => { pending = null; };
+  return { obj, state, alarms, clearAlarm, r2, db: s.db, send, call };
 }
 /** A 0.4.0 workspace in KV: one SCW with two files, one artifact body, one more file the document no longer lists. */
 async function seedOldKV(kv) {
@@ -189,4 +191,43 @@ test("upload link and artifact page work through the object", async () => {
   const files = (await call("maxey0_get_workspace")).structuredContent.workspace.scws[0].files;
   assert.deepEqual(files.map((f) => f.name), ["note.md"]);
   assert.equal((await send("page", "/a/nope")).status, 410);
+});
+
+test("an emoji on a row boundary survives the split", async () => {
+  const s = fakeSql(); const store = new SqlStore(s.sql, fakeR2(), s.transactionSync);
+  const w = await store.getWorkspace(WS); w.scws.push({ id: "e", name: "E", description: "", files: [], createdAt: "x" });
+  const probe = JSON.stringify({ ...w, updatedAt: new Date(0).toISOString() });
+  const lead = probe.indexOf('"description":""') + '"description":"'.length;
+  w.scws[0].description = "a".repeat(DOC_PART_CHARS - 1 - lead) + "\u{1F600}" + "b".repeat(10);
+  await store.putWorkspace(w);
+  const json = JSON.stringify(w); assert.equal(json.charCodeAt(DOC_PART_CHARS - 1) & 0xfc00, 0xd800, "test puts the pair across the boundary");
+  assert.equal((await store.getWorkspace(WS)).scws[0].description, w.scws[0].description);
+});
+
+test("if R2 fails to delete a body, the file still leaves the workspace", async () => {
+  const { call, obj } = makeObject({ r2: fakeR2({ failDelete: true }) });
+  await call("scw_create", { name: "Box", description: "d" });
+  await call("scw_add_file", { scwId: "Box", name: "a.md", content: "x" });
+  const box = (await call("maxey0_get_workspace")).structuredContent.workspace.scws[0];
+  const r = await call("maxey0_ui_action", { action: "file.delete", payload: { scwId: box.id, fileId: box.files[0].id } });
+  assert.ok(!r.isError, JSON.stringify(r).slice(0, 200));
+  assert.equal((await call("maxey0_get_workspace")).structuredContent.workspace.scws[0].files.length, 0);
+  assert.equal(obj.store.meta("orphan_bodies"), "1");
+});
+
+test("a key KV lists but can't read yet is counted, left unsettled, and still read through later", async () => {
+  const kv = fakeKV(); await seedOldKV(kv);
+  const realGet = kv.get; let hide = true; kv.get = async (k) => (hide && k === `file:${WS}:f2` ? null : realGet(k));
+  const { obj } = makeObject({ kv }); obj.store.setMeta("ws", WS);
+  while (!(await obj.store.backfillStep(WS))) {}
+  assert.equal(obj.store.meta("backfill_missed"), "1"); assert.equal(obj.store.meta("backfill_copied"), "3");
+  hide = false; assert.equal(await obj.store.getFile(WS, "f2"), "world");
+});
+
+test("a background copy that stopped is started again by the next request", async () => {
+  const kv = fakeKV(); await seedOldKV(kv);
+  const { call, alarms, clearAlarm } = makeObject({ kv });
+  await call("maxey0_get_workspace"); assert.equal(alarms.length, 1);
+  await call("maxey0_get_workspace"); assert.equal(alarms.length, 1, "no second alarm while one is pending");
+  clearAlarm(); await call("maxey0_get_workspace"); assert.equal(alarms.length, 2, "re-armed");
 });
